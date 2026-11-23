@@ -57,6 +57,7 @@ import { OrganizationChart } from './components/Organization/OrganizationChart';
 import { ContributorReturns } from './components/Organization/ContributorReturns';
 import { ProductionFlowBoard } from './components/Planner/ProductionFlowBoard';
 // import { StorePage } from './components/Store/StorePage';
+import { StorePage } from './components/Store/StorePage';
 import { CharacterTracker } from './components/CharacterTracker/CharacterTracker';
 import { ProductionCalculator } from './components/shared/ProductionCalculator';
 import { CraftingGuide } from './components/CraftingGuide/CraftingGuide';
@@ -675,6 +676,25 @@ export default function App() {
   const [bomOpen, setBomOpen] = useState(false);
   const [pendingWithdrawals, setPendingWithdrawals] = useState(0);
 
+  // Store closed PIN unlock
+  const STORE_PIN = '0220';
+  const [storeUnlocked, setStoreUnlocked] = useState(false);
+  const [storePinOpen, setStorePinOpen] = useState(false);
+  const [storePinDigits, setStorePinDigits] = useState(['', '', '', '']);
+  const [storePinError, setStorePinError] = useState(false);
+  const storePinRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const handleStorePin = (i: number, v: string) => {
+    const d = v.replace(/\D/g, '').slice(-1);
+    const next = [...storePinDigits]; next[i] = d; setStorePinDigits(next);
+    setStorePinError(false);
+    if (d && i < 3) storePinRefs.current[i + 1]?.focus();
+    if (d && i === 3) {
+      const entered = [...next].join('');
+      if (entered === STORE_PIN) { setStoreUnlocked(true); setStorePinOpen(false); setStorePinDigits(['', '', '', '']); }
+      else { setStorePinError(true); setTimeout(() => { setStorePinDigits(['', '', '', '']); setStorePinError(false); storePinRefs.current[0]?.focus(); }, 600); }
+    }
+  };
+
   // Update document title with pending badge
   useEffect(() => {
     document.title = pendingWithdrawals > 0
@@ -797,24 +817,85 @@ export default function App() {
     );
   }
 
-  if (isStore) return (
-    <main className="store-closed" aria-labelledby="store-closed-title">
-      {/* <header className="store-closed__brand"><span aria-hidden="true">▦</span> Pixel Company</header> */}
-      <section className="store-closed__content">
-        <div className="store-closed__portrait">
-          <img src="/avatars/sorry.jpeg" alt="น้องเป็ดทำหน้าอ้อน ขอโทษที่ร้านปิด" width={736} height={736} />
-          <span className="store-closed__sign">ร้านปิดแล้วน้า</span>
-        </div>
-        <div className="store-closed__message">
-          <span className="store-closed__status"><span aria-hidden="true" />ร้านปิดให้บริการ</span>
-          <h1 id="store-closed-title">ขออภัย<br />ร้านปิดแล้ว</h1>
-          <p>ไว้ค่อยมาใหม่น้า<br />ขอบคุณทุกคนที่แวะมาหากัน</p>
-          <div className="store-closed__thanks"><span aria-hidden="true">♡</span> แล้วเจอกันใหม่</div>
-        </div>
-      </section>
-      <footer className="store-closed__footer">ขอบคุณที่เคยร่วมงานกันนะ :)</footer>
-    </main>
-  );
+  if (isStore) {
+    if (storeUnlocked) return <StorePage />;
+    return (
+      <main className="store-closed" aria-labelledby="store-closed-title">
+        <section className="store-closed__content">
+          <div className="store-closed__portrait">
+            <img src="/avatars/sorry.jpeg" alt="น้องเป็ดทำหน้าอ้อน ขอโทษที่ร้านปิด" width={736} height={736} />
+            <span className="store-closed__sign">ร้านปิดแล้วน้า</span>
+          </div>
+          <div className="store-closed__message">
+            <span className="store-closed__status"><span aria-hidden="true" />ร้านปิดให้บริการ</span>
+            <h1 id="store-closed-title">ขออภัย<br />ร้านปิดแล้ว</h1>
+            <p>ไว้ค่อยมาใหม่น้า<br />ขอบคุณทุกคนที่แวะมาหากัน</p>
+            <div className="store-closed__thanks"><span aria-hidden="true">♡</span> แล้วเจอกันใหม่</div>
+          </div>
+        </section>
+        <footer className="store-closed__footer">ขอบคุณที่เคยร่วมงานกันนะ :)</footer>
+
+        {/* ปุ่มเปิดใช้งานอีกครั้ง — มุมขวาล่าง */}
+        <button
+          onClick={() => { setStorePinOpen(true); setTimeout(() => storePinRefs.current[0]?.focus(), 100); }}
+          style={{
+            position: 'fixed', bottom: 24, right: 24, zIndex: 50,
+            background: 'rgba(0,0,0,0.45)', color: '#fff',
+            border: 'none', borderRadius: 999,
+            padding: '10px 18px', fontSize: 13, cursor: 'pointer',
+            backdropFilter: 'blur(8px)',
+          }}
+        >
+          🔓 เปิดใช้งานอีกครั้ง
+        </button>
+
+        {/* PIN dialog */}
+        {storePinOpen && (
+          <div style={{
+            position: 'fixed', inset: 0, zIndex: 100,
+            background: 'rgba(0,0,0,0.5)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+          }} onClick={(e) => { if (e.target === e.currentTarget) { setStorePinOpen(false); setStorePinDigits(['', '', '', '']); setStorePinError(false); } }}>
+            <div style={{
+              background: '#fff', borderRadius: 20, padding: '36px 32px',
+              textAlign: 'center', width: 300, boxShadow: '0 20px 60px rgba(0,0,0,.2)',
+            }}>
+              <div style={{ fontSize: 28, marginBottom: 12 }}>🔑</div>
+              <h2 style={{ margin: '0 0 4px', fontSize: 17, fontWeight: 700, color: '#0f172a' }}>เปิดใช้งานร้าน</h2>
+              <p style={{ margin: '0 0 24px', fontSize: 13, color: '#64748b' }}>ใส่ PIN เพื่อดำเนินการต่อ</p>
+              <div style={{ display: 'flex', gap: 12, justifyContent: 'center' }}>
+                {storePinDigits.map((d, i) => (
+                  <div key={i} style={{ position: 'relative', width: 52, height: 52 }}>
+                    <input
+                      ref={el => { storePinRefs.current[i] = el; }}
+                      type="password" inputMode="numeric" maxLength={1} value={d}
+                      onChange={e => handleStorePin(i, e.target.value)}
+                      onKeyDown={e => { if (e.key === 'Backspace' && !d && i > 0) storePinRefs.current[i - 1]?.focus(); }}
+                      style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', opacity: 0, cursor: 'text', zIndex: 1 }}
+                    />
+                    <div style={{
+                      width: 52, height: 52, borderRadius: '50%',
+                      border: `2px solid ${storePinError ? '#ef4444' : d ? '#f59e0b' : '#e2e8f0'}`,
+                      background: storePinError ? '#fef2f2' : d ? '#fffbeb' : '#f8fafc',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      transition: 'border-color .15s, background .15s',
+                    }}>
+                      {d && <div style={{ width: 12, height: 12, borderRadius: '50%', background: storePinError ? '#ef4444' : '#f59e0b' }} />}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {storePinError && <p style={{ marginTop: 14, fontSize: 12, color: '#ef4444' }}>PIN ไม่ถูกต้อง</p>}
+              <button onClick={() => { setStorePinOpen(false); setStorePinDigits(['', '', '', '']); setStorePinError(false); }}
+                style={{ marginTop: 20, background: 'none', border: 'none', fontSize: 13, color: '#94a3b8', cursor: 'pointer' }}>
+                ยกเลิก
+              </button>
+            </div>
+          </div>
+        )}
+      </main>
+    );
+  }
 
   // Admin PIN gate
   if (isAdmin && !adminUnlocked) {
