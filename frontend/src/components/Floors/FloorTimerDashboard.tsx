@@ -4,7 +4,7 @@ import './FloorTimerDashboard.css';
 import { ItemThumbnail, ItemLabel, ItemVisualProvider, itemSelectVisuals } from '../shared/ItemVisual';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Empty, Form, Input, InputNumber, Modal, Select, Spin, Tag, message } from 'antd';
-import { CheckCircleFilled, CloudOutlined, PauseCircleOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, SettingOutlined, DeleteOutlined, ClockCircleOutlined, UserOutlined } from '@ant-design/icons';
+import { CheckCircleFilled, CloudOutlined, PauseCircleOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, SettingOutlined, DeleteOutlined, ClockCircleOutlined, UserOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { createFloorTimer, fetchAllData, fetchFloorTimers, updateFloorTimer } from '../../api/client';
 import type { FloorDisplayStatus, FloorTimer, Machine, Recipe, StockImageMap } from '../../types';
 import { machinesForProfession } from './floorOptions';
@@ -174,6 +174,16 @@ export function FloorTimerDashboard({ external = false, cloud = false, accountId
     }, `เริ่มจับเวลา ${label(floor)} แล้ว`);
   };
 
+  const switchRecipe = async (floor: FloorTimer, direction: -1 | 1) => {
+    if (!floor.machine_id || deriveFloor(floor, Date.now()).displayStatus === 'running') return;
+    const options = recipes.filter((recipe) => recipe.machine_id === floor.machine_id);
+    if (!options.length) return;
+    const current = options.findIndex((recipe) => recipe.id === floor.recipe_id);
+    const offset = current < 0 ? (direction === 1 ? -1 : 0) : current;
+    const next = options[(offset + direction + options.length) % options.length];
+    await patchFloor(floor.floor_number, { recipe_id: next.id }, `เปลี่ยนเป็น ${next.name} แล้ว`);
+  };
+
   const openConfig = (floor: FloorTimer) => {
     configForm.setFieldsValue({ name: floor.name, character_name: floor.character_name ?? '', profession: floor.profession, machine_id: floor.machine_id ?? undefined, recipe_id: floor.recipe_id ?? undefined });
     setConfiguring(floor);
@@ -289,6 +299,7 @@ export function FloorTimerDashboard({ external = false, cloud = false, accountId
                 const meta = statusMeta[floor.displayStatus];
                 const machine = machines.find((m) => m.machine_id === floor.machine_id);
                 const recipe = recipes.find((r) => r.id === floor.recipe_id);
+                const recipeOptions = floor.machine_id ? recipes.filter((item) => item.machine_id === floor.machine_id) : [];
                 const finishTime = floor.start_time && floor.estimated_duration_seconds
                   ? new Date(new Date(floor.start_time).getTime() + floor.estimated_duration_seconds * 1000) : null;
                 const progress = floor.displayStatus === 'idle' ? 0 : floor.displayStatus === 'running'
@@ -315,6 +326,10 @@ export function FloorTimerDashboard({ external = false, cloud = false, accountId
                     {!external && <div className="floor-card2__avatar">{statusImage ? <img src={`/floor-status/${statusImage}.png`} alt={meta.label} /> : <PauseCircleOutlined />}</div>}
                     {external && <div className="external-progress" role="progressbar" aria-label={`${recipe?.name ?? 'ยังไม่ได้เลือกสูตร'} — ${meta.label}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress)}>
                       <svg viewBox="0 0 100 100" aria-hidden="true"><circle className="external-progress__track" cx="50" cy="50" r="44" /><circle className="external-progress__value" cx="50" cy="50" r="44" pathLength="100" strokeDasharray="100" strokeDashoffset={100 - progress} /></svg>
+                      {recipeOptions.length > 1 && <div className="external-recipe-switcher" aria-label={`เปลี่ยนสูตร ${label(floor)}`}>
+                        <Button type="text" size="small" aria-label={`สูตรก่อนหน้า ${label(floor)}`} title={floor.displayStatus === 'running' ? 'หยุดเวลาก่อนเปลี่ยนสูตร' : 'สูตรก่อนหน้า'} disabled={saving || floor.displayStatus === 'running'} icon={<LeftOutlined />} onClick={() => void switchRecipe(floor, -1)} />
+                        <Button type="text" size="small" aria-label={`สูตรถัดไป ${label(floor)}`} title={floor.displayStatus === 'running' ? 'หยุดเวลาก่อนเปลี่ยนสูตร' : 'สูตรถัดไป'} disabled={saving || floor.displayStatus === 'running'} icon={<RightOutlined />} onClick={() => void switchRecipe(floor, 1)} />
+                      </div>}
                       <div className="external-recipe-image" title={recipe?.name ?? 'ยังไม่ได้เลือกสูตร'}>{recipe ? <ItemThumbnail id={recipe.id} image={recipe.image} size={52} /> : <span>—</span>}</div>
                       {floor.displayStatus === 'completed' && <span className="external-progress__badge" key="completed"><CheckCircleFilled /></span>}
                       {floor.displayStatus === 'floating' && <span className="external-progress__badge" key="floating"><CloudOutlined /></span>}

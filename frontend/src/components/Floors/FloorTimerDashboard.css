@@ -531,10 +531,22 @@
 
 /* Give mobile artwork the flexible space; keep metadata along the edges. */
 .floor-dashboard--external .external-progress .external-recipe-image { width: 94% !important; height: 94% !important; }
+.external-progress { isolation: isolate; position: relative; overflow: visible; }
+.external-recipe-switcher { position: absolute; top: 50%; left: -22px; right: -22px; z-index: 3; display: flex; align-items: center; justify-content: space-between; pointer-events: none; transform: translateY(-50%); }
+.external-recipe-switcher .ant-btn { display: grid; place-items: center; width: 26px; min-width: 26px; height: 26px !important; min-height: 26px; padding: 0; border: none !important; border-radius: 50%; background: transparent !important; color: #94a3b8; box-shadow: none !important; pointer-events: auto; }
+.external-recipe-switcher .ant-btn:not(:disabled):hover { background: #f1f5f9 !important; color: var(--card-accent); }
+.external-recipe-switcher .ant-btn:disabled { opacity: .3; }
+.external-recipe-switcher .ant-btn:focus-visible { outline: 2px solid var(--card-accent); outline-offset: 2px; }
+@container (min-width: 601px) {
+  .external-recipe-switcher { left: -26px; right: -26px; }
+  .external-recipe-switcher .ant-btn { width: 30px; min-width: 30px; height: 30px !important; min-height: 30px; font-size: 11px; }
+}
 @container (max-width: 600px) {
   .floor-dashboard--external .floor-card2 { padding: 3px; gap: 1px; grid-template-rows: 20px minmax(0, 1fr) 12px 9px 22px; }
   .floor-dashboard--external .external-progress { width: auto; height: 100%; max-width: 100%; max-height: 100%; min-height: 0; }
   .floor-dashboard--external .external-item-state { position: absolute; top: 26px; left: 4px; font-size: 7px; line-height: 9px; gap: 1px; }
   .floor-dashboard--external .external-item-note { position: absolute; inset: auto 4px 27px auto; max-width: 68%; font-size: 7px; line-height: 9px; white-space: normal; text-align: right; }
   .floor-dashboard--external .floor-card2__recipe { max-width: 30%; }
+  .external-recipe-switcher { inset-inline: -7px; width: calc(100% + 14px); }
+  .external-recipe-switcher .ant-btn { width: 24px; min-width: 24px; height: 24px !important; min-height: 24px; font-size: 10px; }
 }
