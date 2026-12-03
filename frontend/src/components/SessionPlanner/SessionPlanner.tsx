@@ -91,7 +91,12 @@ function calculateSession(input: SessionInput, recipes: Recipe[], stocks: StockM
     layers.reverse();
 
     let currentTime = 0;
-    const inventory = { ...stocks };
+    // Fix #1: respect useExistingStock — when false, treat available stock as 0
+    const inventory: StockMap = input.useExistingStock ? { ...stocks } : {};
+
+    // Track bottleneck machine for suggestions
+    let bottleneckMachineId: string | null = null;
+    let bottleneckNodeTimePerUnit = 0;
 
     layers.forEach((layer, layerIdx) => {
       const roundNumber = layerIdx + 1;
@@ -155,6 +160,12 @@ function calculateSession(input: SessionInput, recipes: Recipe[], stocks: StockM
         });
 
         roundDuration = Math.max(roundDuration, timeNeeded);
+
+        // Track the bottleneck machine (the one producing the target item)
+        if (node.recipeId === input.targetRecipeId) {
+          bottleneckMachineId = node.machineId;
+          bottleneckNodeTimePerUnit = node.timePerUnit;
+        }
       });
 
       if (roundRecipes.length > 0) {
@@ -173,12 +184,29 @@ function calculateSession(input: SessionInput, recipes: Recipe[], stocks: StockM
     const goalMet = finalQty >= input.targetQuantity;
     const shortfallQty = goalMet ? 0 : input.targetQuantity - finalQty;
 
+    // Fix #2: compute suggestions when goal is not met
+    let suggestExtraHours: number | undefined;
+    let suggestExtraMachines: number | undefined;
+    if (!goalMet && shortfallQty > 0 && bottleneckMachineId && bottleneckNodeTimePerUnit > 0) {
+      const currentSlots = input.machineSlots[bottleneckMachineId] || 1;
+      // Extra hours needed with current machines to cover shortfall
+      const extraMinutesNeeded = (shortfallQty / currentSlots) * bottleneckNodeTimePerUnit;
+      suggestExtraHours = Math.ceil((extraMinutesNeeded / 60) * 10) / 10;
+      // Extra machines needed with current hours to cover shortfall
+      const unitsPerSlotPerSession = (input.hoursAvailable * 60) / bottleneckNodeTimePerUnit;
+      const totalSlotsNeeded = Math.ceil(input.targetQuantity / unitsPerSlotPerSession);
+      const extraMachines = Math.max(0, totalSlotsNeeded - currentSlots);
+      suggestExtraMachines = extraMachines;
+    }
+
     return {
       rounds,
       bottlenecks,
       totalOutput,
       goalMet,
       shortfallQty,
+      suggestExtraHours,
+      suggestExtraMachines,
     };
   }
 
@@ -495,11 +523,27 @@ export function SessionPlanner({ recipes, machines, stocks }: Props) {
               </div>
             ))}
             {result.goalMet !== undefined && (
-              <Alert
-                type={result.goalMet ? 'success' : 'warning'}
-                message={result.goalMet ? 'บรรลุเป้าหมาย!' : `ยังขาดอีก ${result.shortfallQty} ชิ้น`}
-                style={{ marginTop: 12 }}
-              />
+              <>
+                <Alert
+                  type={result.goalMet ? 'success' : 'warning'}
+                  message={result.goalMet ? 'บรรลุเป้าหมาย!' : `ยังขาดอีก ${result.shortfallQty} ชิ้น`}
+                  style={{ marginTop: 12 }}
+                />
+                {!result.goalMet && result.suggestExtraHours !== undefined && (
+                  <Alert
+                    type="info"
+                    message={`ต้องเพิ่มอีก ${result.suggestExtraHours} ชั่วโมงเพื่อผลิตให้ครบเป้า (ด้วยจำนวนเครื่องเดิม)`}
+                    style={{ marginTop: 8 }}
+                  />
+                )}
+                {!result.goalMet && result.suggestExtraMachines !== undefined && result.suggestExtraMachines > 0 && (
+                  <Alert
+                    type="info"
+                    message={`ต้องเพิ่มอีก ${result.suggestExtraMachines} เครื่องเพื่อผลิตให้ครบเป้า (ด้วยเวลาเดิม)`}
+                    style={{ marginTop: 8 }}
+                  />
+                )}
+              </>
             )}
           </Card>
 

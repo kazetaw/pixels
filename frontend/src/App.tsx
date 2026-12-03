@@ -1243,7 +1243,7 @@ export default function App() {
             </div>
           )}
 
-          {view === 'session-planner' && (
+          {view === 'session-planner' && isAdmin && (
             <div className="page-content">
               <SessionPlanner recipes={recipes} machines={_machines} stocks={stocks} />
             </div>

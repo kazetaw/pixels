@@ -1,0 +1,30 @@
+{
+  "verdict": "CHANGES_REQUESTED",
+  "findings": [
+    {
+      "title": "useExistingStock checkbox has no effect",
+      "file": "frontend/src/components/SessionPlanner/SessionPlanner.tsx",
+      "line": "~83 (goal-mode branch of calculateSession)",
+      "evidence": "const inventory = { ...stocks } — always copies stock regardless of input.useExistingStock",
+      "consequence": "Unchecking 'ใช้สต็อกที่มีอยู่' does not change calculation; bottleneck checks always reference current stock",
+      "correction": "Add branch: const inventory: Record<string, number> = input.useExistingStock ? { ...stocks } : {};"
+    },
+    {
+      "title": "suggestExtraHours and suggestExtraMachines never populated",
+      "file": "frontend/src/components/SessionPlanner/SessionPlanner.tsx",
+      "line": "~161 (goal-mode return block) and types/index.ts SessionResult",
+      "evidence": "Return statement only sets { rounds, bottlenecks, totalOutput, goalMet, shortfallQty }. No code assigns suggestExtraHours or suggestExtraMachines.",
+      "consequence": "Result card shows shortfall with no actionable suggestions (extra hours/machines). Deviates from spec requirement: Goal mode shows shortfall suggestions.",
+      "correction": "Compute suggestions when !goalMet (e.g. suggestExtraHours = (shortfallQty / slots) * tpm / 60) and render them in the result card."
+    },
+    {
+      "title": "session-planner render block not guarded by isAdmin",
+      "file": "frontend/src/App.tsx",
+      "line": "~1244 render block",
+      "evidence": "{view === 'session-planner' && … } — no isAdmin && prefix. All other admin-only views (machine-layout, withdrawal-admin, character-tracker, contributor-returns) have isAdmin && guard.",
+      "consequence": "Public user with localStorage set to 'session-planner' can render admin view on public route, exposing recipe/machine/stock data.",
+      "correction": "{isAdmin && view === 'session-planner' && …}"
+    }
+  ],
+  "reviewDoc": "/Users/thanchira.m/Documents/ChatGPT/Test-logic/pixels/.agents/tasks/session-planner/review.md"
+}
