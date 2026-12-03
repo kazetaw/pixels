@@ -37,6 +37,7 @@ import {
   ApartmentOutlined as _ApartmentOutlined,
   GiftOutlined,
   LockOutlined,
+  ScheduleOutlined,
 } from '@ant-design/icons';
 
 import { useAppState } from './hooks/useAppState';
@@ -63,13 +64,15 @@ import { ProductionCalculator } from './components/shared/ProductionCalculator';
 import { CraftingGuide } from './components/CraftingGuide/CraftingGuide';
 import type { SaveStatus } from './hooks/useAppState';
 import { WelcomeBanner } from './components/shared/WelcomeBanner';
+import { QuestCalculator } from './components/Quest/QuestCalculator';
+import { SessionPlanner } from './components/SessionPlanner/SessionPlanner';
 
 const { Sider, Content } = Layout;
 
-type MainView = 'external-machines' | 'crafting-guide' | 'machine-layout' | 'withdrawal-admin' | 'withdrawals' | 'assignments' | 'planner' | 'shared-planner' | 'production-flow' | 'data' | 'inventory' | 'floors' | 'targets' | 'budget' | 'organization' | 'contributor-returns' | 'calculator' | 'character-tracker';
+type MainView = 'external-machines' | 'crafting-guide' | 'machine-layout' | 'withdrawal-admin' | 'withdrawals' | 'assignments' | 'planner' | 'shared-planner' | 'production-flow' | 'data' | 'inventory' | 'floors' | 'targets' | 'budget' | 'organization' | 'contributor-returns' | 'calculator' | 'character-tracker' | 'quest' | 'session-planner';
 
-const ADMIN_VIEWS: MainView[] = ['external-machines', 'crafting-guide', 'machine-layout', 'planner', 'production-flow', 'assignments', 'shared-planner', 'data', 'inventory', 'floors', 'targets', 'budget', 'organization', 'contributor-returns', 'calculator', 'character-tracker'];
-const PUBLIC_VIEWS: MainView[] = ['external-machines', 'floors', 'calculator'];
+const ADMIN_VIEWS: MainView[] = ['external-machines', 'crafting-guide', 'machine-layout', 'planner', 'production-flow', 'assignments', 'shared-planner', 'data', 'inventory', 'floors', 'targets', 'budget', 'organization', 'contributor-returns', 'calculator', 'character-tracker', 'quest', 'session-planner'];
+const PUBLIC_VIEWS: MainView[] = ['external-machines', 'floors', 'calculator', 'crafting-guide', 'quest'];
 const isAdminPath = () => window.location.pathname.replace(/\/+$/, '') === '/admin';
 function savedNavigation(admin: boolean): MainView {
   try {
@@ -82,6 +85,8 @@ function savedNavigation(admin: boolean): MainView {
 const NAV_ITEMS = [
   { key: 'external-machines', icon: <ClockCircleOutlined />, label: 'เครื่องนอก' },
   { key: 'crafting-guide', icon: <_ApartmentOutlined />, label: 'ไกด์การคราฟ' },
+  { key: 'quest', icon: <GiftOutlined />, label: 'คำนวณเควส' },
+  { key: 'session-planner', icon: <ScheduleOutlined />, label: 'วางแผน Session' },
   { key: 'machine-layout', icon: <_ApartmentOutlined />, label: 'จัดเครื่องลงชั้น' },
   {
     key: 'floors',
@@ -1032,7 +1037,7 @@ export default function App() {
           }}
         >
           {isAdmin && view === 'machine-layout' && <MachineLayout machines={_machines} />}
-          {isAdmin && view === 'crafting-guide' && (
+          {view === 'crafting-guide' && (
             <div className="page-content">
               <CraftingGuide
                 recipes={recipes}
@@ -1045,6 +1050,12 @@ export default function App() {
           )}
           {view === 'withdrawals' && <div className="page-content"><Withdrawals key="public-withdrawals" onData={applyData} /></div>}
           {isAdmin && view === 'withdrawal-admin' && <div className="page-content"><Withdrawals key="admin-withdrawals" admin onData={applyData} /></div>}
+          {view === 'quest' && (
+            <div className="page-content">
+              <PageHead title="คำนวณเควส" sub="กรอกสูตรของกิจกรรม แล้วใส่จำนวนที่ต้องการ — ระบบคำนวณวัตถุดิบรวมให้เลย" />
+              <QuestCalculator stockImages={stockImages} recipes={recipes} />
+            </div>
+          )}
           {view === 'data' && (
             <div className="page-content">
               <div className="page-head-with-action">
@@ -1229,6 +1240,12 @@ export default function App() {
           {isAdmin && view === 'character-tracker' && (
             <div className="page-content">
               <CharacterTracker recipes={recipes} machines={_machines} stockImages={stockImages} itemNames={itemNames} />
+            </div>
+          )}
+
+          {view === 'session-planner' && (
+            <div className="page-content">
+              <SessionPlanner recipes={recipes} machines={_machines} stocks={stocks} />
             </div>
           )}
         </Content>

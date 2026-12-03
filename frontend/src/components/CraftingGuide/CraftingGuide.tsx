@@ -1,12 +1,14 @@
 /**
- * CraftingGuide.tsx — 4-step crafting guide
+ * CraftingGuide.tsx — 5-step crafting guide
  * Step 4 shows a clear dependency chain:
  *   "ขั้นนี้ใช้อะไร → ได้อะไร → ส่งไปขั้นไหน"
+ * Step 5 shows raw material cost breakdown per unit
  */
 import { useMemo, useState } from 'react';
 import { Input, Empty, message } from 'antd';
-import { SearchOutlined, InboxOutlined, CopyOutlined } from '@ant-design/icons';
+import { SearchOutlined, InboxOutlined, CopyOutlined, RightOutlined, DownOutlined } from '@ant-design/icons';
 import type { Recipe, Machine, StockMap, StockImageMap } from '../../types';
+import { ItemThumbnail } from '../shared/ItemVisual';
 import './CraftingGuide.css';
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -118,9 +120,202 @@ function buildSteps(
   return steps;
 }
 
+// ── raw material breakdown (step 5) ──────────────────────────────────────────
+
+type RawMatEntry = {
+  itemId: string;
+  name: string;
+  /** per 1 unit of the target recipe */
+  perUnit: number;
+  /** total for qty units */
+  total: number;
+  /** where it ends up — each path is ordered [raw → intermediate... → final] */
+  paths: { chain: string[]; qtyPerUnit: number }[];
+};
+
+function collectRawMaterials(
+  recipeId: string,
+  multiplier: number,
+  recipes: Recipe[],
+  itemNames: Record<string, string>,
+  acc: Map<string, RawMatEntry>,
+  chain: string[],
+): void {
+  const recipe = recipes.find(r => r.id === recipeId);
+  if (!recipe) return;
+  const currentChain = [...chain, recipe.name];
+  for (const [itemId, need] of Object.entries(recipe.ingredients)) {
+    const subRecipe = recipes.find(r => r.id === itemId);
+    if (subRecipe) {
+      collectRawMaterials(itemId, need * multiplier, recipes, itemNames, acc, currentChain);
+    } else {
+      // raw material — accumulate
+      const qtyPerUnit = need * multiplier;
+      const existing = acc.get(itemId);
+      if (existing) {
+        existing.perUnit += qtyPerUnit;
+        existing.paths.push({ chain: [...currentChain, itemNames[itemId] ?? itemId], qtyPerUnit });
+      } else {
+        acc.set(itemId, {
+          itemId,
+          name: itemNames[itemId] ?? itemId,
+          perUnit: qtyPerUnit,
+          total: 0, // filled after
+          paths: [{ chain: [...currentChain, itemNames[itemId] ?? itemId], qtyPerUnit }],
+        });
+      }
+    }
+  }
+}
+
+function calcRawMaterials(
+  recipeId: string,
+  qty: number,
+  recipes: Recipe[],
+  itemNames: Record<string, string>,
+): RawMatEntry[] {
+  const acc = new Map<string, RawMatEntry>();
+  collectRawMaterials(recipeId, 1, recipes, itemNames, acc, []);
+  const result = Array.from(acc.values()).map(e => ({ ...e, total: e.perUnit * qty }));
+  result.sort((a, b) => b.total - a.total);
+  return result;
+}
+
 // ── sub-components ────────────────────────────────────────────────────────────
+
+interface RawMaterialViewProps {
+  rawMaterials: RawMatEntry[];
+  qty: number;
+  stocks: StockMap;
+  stockImages: StockImageMap;
+  selectedName: string;
+  msgApi: ReturnType<typeof message.useMessage>[0];
+}
+
+function RawMaterialView({ rawMaterials, qty, stocks, selectedName, msgApi }: RawMaterialViewProps) {
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+
+  const toggleExpand = (itemId: string) => {
+    setExpanded(prev => {
+      const next = new Set(prev);
+      if (next.has(itemId)) next.delete(itemId);
+      else next.add(itemId);
+      return next;
+    });
+  };
+
+  const copyRawMaterials = () => {
+    const header = ['วัตถุดิบดิบ', 'จำนวน'];
+    const rows = rawMaterials.map(rm => [
+      rm.name,
+      rm.total.toLocaleString('th-TH'),
+    ]);
+    const separator = ['', ''];
+    const footer = [`รวม (${selectedName} ×${qty})`, rawMaterials.reduce((s, r) => s + r.total, 0).toLocaleString('th-TH')];
+
+    const tsv = [header, ...rows, separator, footer]
+      .map(r => r.join('\t'))
+      .join('\n');
+
+    navigator.clipboard.writeText(tsv)
+      .then(() => void msgApi.success('คัดลอกแล้ว — วางใน Google Sheet ได้เลย'))
+      .catch(() => void msgApi.error('คัดลอกไม่สำเร็จ'));
+  };
+
+  return (
+    <>
+      <div className="cg-section-header">
+        <p className="cg-section-title">ต้นทุนวัตถุดิบดิบ (Raw Materials)</p>
+        <button className="cg-copy-btn" onClick={copyRawMaterials}>
+          <CopyOutlined /> คัดลอกเป็น Sheet
+        </button>
+      </div>
+
+      {/* Per-unit cost */}
+      <div className="cg-raw-per-unit" style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: 8, padding: 12, marginBottom: 16 }}>
+        <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 10, color: '#166534', display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span style={{ background: '#22c55e', color: 'white', borderRadius: 4, padding: '2px 8px', fontSize: 12, fontWeight: 700 }}>
+            ต่อ 1 ชิ้น
+          </span>
+          {selectedName} 1 ชิ้น ใช้วัตถุดิบดิบ:
+        </h3>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {rawMaterials.map(rm => (
+            <div key={rm.itemId} style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, background: 'white', padding: '6px 10px', borderRadius: 6 }}>
+              <ItemThumbnail id={rm.itemId} size={28} />
+              <span style={{ flex: 1, color: '#1f2937', fontWeight: 500 }}>{rm.name}</span>
+              <span style={{ fontWeight: 700, color: '#059669', fontVariantNumeric: 'tabular-nums', fontSize: 14 }}>
+                {rm.perUnit.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Total cost */}
+      <div className="cg-raw-total" style={{ marginTop: 20 }}>
+        <h3 style={{ fontSize: 15, fontWeight: 600, marginBottom: 10, color: '#374151', display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span style={{ background: '#3b82f6', color: 'white', borderRadius: 4, padding: '2px 8px', fontSize: 12, fontWeight: 700 }}>
+            รวม ×{fmt(qty)}
+          </span>
+          สั่งผลิต {selectedName} ×{fmt(qty)} ชิ้น รวมใช้:
+        </h3>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {rawMaterials.map(rm => {
+            const have = stocks[rm.itemId] ?? 0;
+            const short = Math.max(0, rm.total - have);
+            const pct = rm.total > 0 ? Math.min(100, (have / rm.total) * 100) : 0;
+            const ok = have >= rm.total;
+            const isExpanded = expanded.has(rm.itemId);
+
+            return (
+              <div key={rm.itemId} style={{ background: '#f9fafb', border: '1px solid #e5e7eb', borderRadius: 8, padding: 10 }}>
+                {/* Summary row */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <ItemThumbnail id={rm.itemId} size={32} />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 13, fontWeight: 500, color: '#1f2937' }}>{rm.name}</div>
+                    <div style={{ fontSize: 11, color: '#6b7280', marginTop: 2 }}>
+                      ต้องการ {fmt(rm.total)} · มี {fmt(have)} {short > 0 && `· ขาด ${fmt(short)}`}
+                    </div>
+                    <div className="cg-progress" style={{ marginTop: 4 }}>
+                      <div className={`cg-progress-bar${ok ? ' is-ok' : ''}`} style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                  {rm.paths.length > 1 && (
+                    <button
+                      onClick={() => toggleExpand(rm.itemId)}
+                      style={{
+                        background: 'transparent', border: 'none', cursor: 'pointer',
+                        color: '#6b7280', fontSize: 12, padding: 4,
+                      }}
+                    >
+                      {isExpanded ? <DownOutlined /> : <RightOutlined />}
+                    </button>
+                  )}
+                </div>
+
+                {/* Expanded paths */}
+                {isExpanded && rm.paths.length > 1 && (
+                  <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid #e5e7eb', fontSize: 11, color: '#6b7280' }}>
+                    {rm.paths.map((p, i) => (
+                      <div key={i} style={{ marginBottom: 4 }}>
+                        {p.qtyPerUnit.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} → {p.chain.join(' → ')}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </>
+  );
+}
+
 function StepIndicator({ step }: { step: number }) {
-  const labels = ['เลือกสูตร', 'กำหนดจำนวน', 'วัตถุดิบ', 'ขั้นตอน'];
+  const labels = ['เลือกสูตร', 'กำหนดจำนวน', 'วัตถุดิบ', 'ขั้นตอน', 'ต้นทุนดิบ'];
   return (
     <div className="cg-steps">
       {labels.map((label, i) => {
@@ -184,6 +379,12 @@ export function CraftingGuide({ recipes, machines, stocks, stockImages, itemName
     const numbered = raw.map((s, i) => ({ ...s, order: i + 1 }));
     if (numbered.length > 0) numbered[numbered.length - 1].isGoal = true;
     return numbered;
+  }, [selectedId, qty, recipes, itemNames]);
+
+  // raw material breakdown (for step 5)
+  const rawMaterials = useMemo(() => {
+    if (!selectedId) return [];
+    return calcRawMaterials(selectedId, qty, recipes, itemNames);
   }, [selectedId, qty, recipes, itemNames]);
 
   const selectRecipe = (id: string) => { setSelectedId(id); setQty(1); setStep(2); };
@@ -270,7 +471,7 @@ export function CraftingGuide({ recipes, machines, stocks, stockImages, itemName
           </div>
 
           <div className="cg-tabs">
-            {[{ n: 2, label: 'จำนวน' }, { n: 3, label: 'วัตถุดิบ' }, { n: 4, label: 'ขั้นตอน' }].map(t => (
+            {[{ n: 2, label: 'จำนวน' }, { n: 3, label: 'วัตถุดิบ' }, { n: 4, label: 'ขั้นตอน' }, { n: 5, label: 'ต้นทุนดิบ' }].map(t => (
               <button key={t.n} className={`cg-tab${step === t.n ? ' is-active' : ''}`} onClick={() => setStep(t.n)}>
                 {t.n - 1}. {t.label}
               </button>
@@ -403,6 +604,20 @@ export function CraftingGuide({ recipes, machines, stocks, stockImages, itemName
                   );
                 })}
               </div>
+            </div>
+          )}
+
+          {/* Step 5 — raw material cost */}
+          {step === 5 && (
+            <div className="cg-body">
+              <RawMaterialView
+                rawMaterials={rawMaterials}
+                qty={qty}
+                stocks={stocks}
+                stockImages={stockImages}
+                selectedName={selected.name}
+                msgApi={msgApi}
+              />
             </div>
           )}
         </>

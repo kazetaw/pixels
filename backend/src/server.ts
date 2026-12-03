@@ -11,7 +11,7 @@ import budgetsRouter from './routes/budgets';
 import { runMigration } from './services/migrator';
 
 const app = express();
-const PORT = 3000;
+const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3001;
 
 // Middleware
 app.use(cors());

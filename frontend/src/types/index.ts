@@ -193,3 +193,53 @@ export interface ContributorSummary {
   total_returned: number;
   total_pending: number;
 }
+
+// ── Session Planner types ─────────────────────────────────────────────────────
+
+export type SessionMode = 'goal' | 'exploration';
+
+export interface SessionInput {
+  sessionName: string;
+  hoursAvailable: number;
+  mode: SessionMode;
+  // Goal mode
+  targetRecipeId?: string;
+  targetQuantity?: number;
+  useExistingStock?: boolean;
+  // Machine availability: machine_id → slot count
+  machineSlots: Record<string, number>;
+}
+
+export interface SessionRound {
+  roundNumber: number;
+  timeStart: number; // hours from session start
+  timeEnd: number;
+  recipes: Array<{
+    recipeId: string;
+    recipeName: string;
+    machineId: string;
+    machineName: string;
+    slotsUsed: number;
+    unitsProduced: number;
+    materialsConsumed: Record<string, number>;
+  }>;
+}
+
+export interface SessionBottleneck {
+  itemId: string;
+  itemName: string;
+  requiredQty: number;
+  haveQty: number;
+  shortfall: number;
+  suggestion: string;
+}
+
+export interface SessionResult {
+  rounds: SessionRound[];
+  bottlenecks: SessionBottleneck[];
+  totalOutput: Record<string, number>; // item_id → qty produced
+  goalMet?: boolean;
+  shortfallQty?: number;
+  suggestExtraHours?: number;
+  suggestExtraMachines?: number;
+}
