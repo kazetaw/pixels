@@ -1245,7 +1245,7 @@ export default function App() {
 
           {view === 'session-planner' && isAdmin && (
             <div className="page-content">
-              <SessionPlanner recipes={recipes} machines={_machines} stocks={stocks} />
+              <SessionPlanner recipes={recipes} machines={_machines} stocks={stocks} itemNames={itemNames} />
             </div>
           )}
         </Content>

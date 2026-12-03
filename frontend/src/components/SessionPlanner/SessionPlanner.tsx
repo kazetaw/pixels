@@ -1,555 +1,477 @@
-import { useState, useMemo } from 'react';
-import { Steps, Card, Button, Input, Select, InputNumber, Checkbox, Tag, Alert } from 'antd';
-import type { Recipe, Machine, StockMap, SessionInput, SessionResult, SessionRound, SessionBottleneck } from '../../types';
+import { useState, useMemo, useEffect } from 'react';
+import { Input, InputNumber, Select } from 'antd';
+import type { Recipe, Machine, StockMap, SessionResult, SessionRound } from '../../types';
+import { ItemThumbnail } from '../shared/ItemVisual';
 import './SessionPlanner.css';
 
 interface Props {
   recipes: Recipe[];
   machines: Machine[];
   stocks: StockMap;
+  itemNames: Record<string, string>;
 }
 
-// Parse "HH:MM:SS" to minutes
-function parseTimeToMinutes(timeStr: string | null): number {
-  if (!timeStr) return 0;
-  const [h, m, s] = timeStr.split(':').map(Number);
+// ── helpers ───────────────────────────────────────────────────────────────────
+
+function parseTimeToMinutes(t: string | null): number {
+  if (!t) return 0;
+  const [h, m, s] = t.split(':').map(Number);
   return h * 60 + m + (s || 0) / 60;
 }
 
-// Build BOM tree with depth
-interface BomNode {
-  itemId: string;
-  itemName: string;
-  quantity: number;
-  depth: number;
+function fmt(n: number) { return n.toLocaleString('th-TH'); }
+
+function fmtPile(n: number): string {
+  const piles = Math.floor(n / 99);
+  const rem = n % 99;
+  if (piles > 0 && rem > 0) return `${fmt(piles)} กอง ${rem} ชิ้น`;
+  if (piles > 0) return `${fmt(piles)} กอง`;
+  return `${rem} ชิ้น`;
+}
+
+function fmtTime(hours: number): string {
+  const h = Math.floor(hours);
+  const m = Math.round((hours - h) * 60);
+  if (h > 0 && m > 0) return `${h} ชม. ${m} น.`;
+  if (h > 0) return `${h} ชม.`;
+  return `${m} น.`;
+}
+
+// ── types ─────────────────────────────────────────────────────────────────────
+
+interface MachineAssignment {
+  machineId: string;
   recipeId: string;
-  machineId: string | null;
-  timePerUnit: number; // minutes
+  count: number;
 }
 
-function expandBom(
-  targetRecipeId: string,
-  targetQty: number,
+interface LocalInput {
+  sessionName: string;
+  hours: number;
+  useStock: boolean;
+  assignments: MachineAssignment[];
+}
+
+const DEFAULT_INPUT: LocalInput = {
+  sessionName: '',
+  hours: 15,
+  useStock: false,
+  assignments: [],
+};
+
+// ── session calculation ───────────────────────────────────────────────────────
+
+function calcSession(
+  hours: number,
+  assignments: MachineAssignment[],
   recipes: Recipe[],
-  currentDepth: number = 0,
-  nodes: BomNode[] = []
-): BomNode[] {
-  const recipe = recipes.find(r => r.id === targetRecipeId);
-  if (!recipe) return nodes;
-
-  // Add this node
-  nodes.push({
-    itemId: recipe.id,
-    itemName: recipe.name,
-    quantity: targetQty,
-    depth: currentDepth,
-    recipeId: recipe.id,
-    machineId: recipe.machine_id,
-    timePerUnit: parseTimeToMinutes(recipe.time_per_unit),
-  });
-
-  // Expand ingredients recursively
-  for (const [ingId, ingQty] of Object.entries(recipe.ingredients)) {
-    const ingRecipe = recipes.find(r => r.id === ingId);
-    if (ingRecipe) {
-      expandBom(ingId, targetQty * ingQty, recipes, currentDepth + 1, nodes);
-    } else {
-      // Raw material
-      nodes.push({
-        itemId: ingId,
-        itemName: ingId,
-        quantity: targetQty * ingQty,
-        depth: currentDepth + 1,
-        recipeId: '',
-        machineId: null,
-        timePerUnit: 0,
-      });
-    }
-  }
-
-  return nodes;
-}
-
-// Calculate session result
-function calculateSession(input: SessionInput, recipes: Recipe[], stocks: StockMap): SessionResult {
+): SessionResult {
   const rounds: SessionRound[] = [];
-  const bottlenecks: SessionBottleneck[] = [];
+  const bottlenecks: { itemId: string; itemName: string; requiredQty: number; haveQty: number; shortfall: number; suggestion: string }[] = [];
   const totalOutput: Record<string, number> = {};
 
-  if (input.mode === 'goal' && input.targetRecipeId && input.targetQuantity) {
-    // Goal mode: expand BOM and schedule by depth
-    const nodes = expandBom(input.targetRecipeId, input.targetQuantity, recipes);
-    
-    // Group by depth (ascending = raw materials first)
-    const maxDepth = Math.max(...nodes.map(n => n.depth), 0);
-    const layers: BomNode[][] = [];
-    for (let d = 0; d <= maxDepth; d++) {
-      layers.push(nodes.filter(n => n.depth === d));
-    }
-    
-    // Reverse so we craft from raw materials up to final product
-    layers.reverse();
+  assignments.forEach((asgn, idx) => {
+    if (!asgn.recipeId || asgn.count === 0) return;
+    const recipe = recipes.find(r => r.id === asgn.recipeId);
+    if (!recipe) return;
 
-    let currentTime = 0;
-    // Fix #1: respect useExistingStock — when false, treat available stock as 0
-    const inventory: StockMap = input.useExistingStock ? { ...stocks } : {};
+    const timePerUnit = parseTimeToMinutes(recipe.time_per_unit);
+    if (timePerUnit === 0) return;
 
-    // Track bottleneck machine for suggestions
-    let bottleneckMachineId: string | null = null;
-    let bottleneckNodeTimePerUnit = 0;
+    const unitsPerMachine = Math.floor((hours * 60) / timePerUnit);
+    const totalUnits = unitsPerMachine * asgn.count;
 
-    layers.forEach((layer, layerIdx) => {
-      const roundNumber = layerIdx + 1;
-      const roundRecipes: SessionRound['recipes'] = [];
-      let roundDuration = 0;
-
-      layer.forEach(node => {
-        if (!node.machineId || !node.recipeId) return;
-
-        const slotsAvailable = input.machineSlots[node.machineId] || 0;
-        if (slotsAvailable === 0) return;
-
-        const recipe = recipes.find(r => r.id === node.recipeId);
-        if (!recipe) return;
-
-        // Check ingredients
-        let canProduce = node.quantity;
-        for (const [ingId, ingQty] of Object.entries(recipe.ingredients)) {
-          const have = inventory[ingId] || 0;
-          const need = node.quantity * ingQty;
-          if (have < need) {
-            bottlenecks.push({
-              itemId: ingId,
-              itemName: ingId,
-              requiredQty: need,
-              haveQty: have,
-              shortfall: need - have,
-              suggestion: `ต้องการ ${ingId} เพิ่ม ${need - have} ชิ้น`,
-            });
-            canProduce = Math.floor(have / ingQty);
-          }
-        }
-
-        if (canProduce === 0) return;
-
-        // Calculate production
-        const unitsPerSlot = Math.floor((input.hoursAvailable * 60) / node.timePerUnit);
-        const totalUnits = Math.min(unitsPerSlot * slotsAvailable, canProduce);
-        const timeNeeded = (totalUnits / slotsAvailable) * node.timePerUnit / 60;
-
-        // Consume materials
-        const materialsConsumed: Record<string, number> = {};
-        for (const [ingId, ingQty] of Object.entries(recipe.ingredients)) {
-          const consumed = totalUnits * ingQty;
-          materialsConsumed[ingId] = consumed;
-          inventory[ingId] = (inventory[ingId] || 0) - consumed;
-        }
-
-        // Add to inventory
-        inventory[node.itemId] = (inventory[node.itemId] || 0) + totalUnits;
-        totalOutput[node.itemId] = (totalOutput[node.itemId] || 0) + totalUnits;
-
-        roundRecipes.push({
-          recipeId: recipe.id,
-          recipeName: recipe.name,
-          machineId: node.machineId,
-          machineName: node.machineId,
-          slotsUsed: slotsAvailable,
-          unitsProduced: totalUnits,
-          materialsConsumed,
-        });
-
-        roundDuration = Math.max(roundDuration, timeNeeded);
-
-        // Track the bottleneck machine (the one producing the target item)
-        if (node.recipeId === input.targetRecipeId) {
-          bottleneckMachineId = node.machineId;
-          bottleneckNodeTimePerUnit = node.timePerUnit;
-        }
-      });
-
-      if (roundRecipes.length > 0) {
-        rounds.push({
-          roundNumber,
-          timeStart: currentTime,
-          timeEnd: currentTime + roundDuration,
-          recipes: roundRecipes,
-        });
-        currentTime += roundDuration;
-      }
-    });
-
-    // Check if goal met
-    const finalQty = totalOutput[input.targetRecipeId] || 0;
-    const goalMet = finalQty >= input.targetQuantity;
-    const shortfallQty = goalMet ? 0 : input.targetQuantity - finalQty;
-
-    // Fix #2: compute suggestions when goal is not met
-    let suggestExtraHours: number | undefined;
-    let suggestExtraMachines: number | undefined;
-    if (!goalMet && shortfallQty > 0 && bottleneckMachineId && bottleneckNodeTimePerUnit > 0) {
-      const currentSlots = input.machineSlots[bottleneckMachineId] || 1;
-      // Extra hours needed with current machines to cover shortfall
-      const extraMinutesNeeded = (shortfallQty / currentSlots) * bottleneckNodeTimePerUnit;
-      suggestExtraHours = Math.ceil((extraMinutesNeeded / 60) * 10) / 10;
-      // Extra machines needed with current hours to cover shortfall
-      const unitsPerSlotPerSession = (input.hoursAvailable * 60) / bottleneckNodeTimePerUnit;
-      const totalSlotsNeeded = Math.ceil(input.targetQuantity / unitsPerSlotPerSession);
-      const extraMachines = Math.max(0, totalSlotsNeeded - currentSlots);
-      suggestExtraMachines = extraMachines;
+    // materials consumed (for display only — no stock check)
+    const materialsConsumed: Record<string, number> = {};
+    for (const [ingId, ingQty] of Object.entries(recipe.ingredients)) {
+      materialsConsumed[ingId] = totalUnits * ingQty;
     }
 
-    return {
-      rounds,
-      bottlenecks,
-      totalOutput,
-      goalMet,
-      shortfallQty,
-      suggestExtraHours,
-      suggestExtraMachines,
-    };
-  }
+    totalOutput[asgn.recipeId] = (totalOutput[asgn.recipeId] ?? 0) + totalUnits;
 
-  // Exploration mode: show what can be produced with available machines
-  const machinesWithSlots = Object.entries(input.machineSlots).filter(([, slots]) => slots > 0);
-  
-  machinesWithSlots.forEach(([machineId, slots]) => {
-    const machineRecipes = recipes.filter(r => r.machine_id === machineId);
-    
-    machineRecipes.forEach(recipe => {
-      const timePerUnit = parseTimeToMinutes(recipe.time_per_unit);
-      if (timePerUnit === 0) return;
-
-      const unitsPerSlot = Math.floor((input.hoursAvailable * 60) / timePerUnit);
-      const totalUnits = unitsPerSlot * slots;
-
-      totalOutput[recipe.id] = (totalOutput[recipe.id] || 0) + totalUnits;
+    const startTime = idx === 0 ? 0 : (rounds[rounds.length - 1]?.timeEnd ?? 0);
+    rounds.push({
+      roundNumber: idx + 1,
+      timeStart: startTime,
+      timeEnd: startTime + (timePerUnit * unitsPerMachine) / 60,
+      recipes: [{
+        recipeId: asgn.recipeId,
+        recipeName: recipe.name,
+        machineId: asgn.machineId,
+        machineName: asgn.machineId,
+        slotsUsed: asgn.count,
+        unitsProduced: totalUnits,
+        materialsConsumed,
+      }],
     });
   });
 
-  return {
-    rounds,
-    bottlenecks,
-    totalOutput,
-  };
+  return { rounds, bottlenecks, totalOutput };
 }
 
-export function SessionPlanner({ recipes, machines, stocks }: Props) {
-  const [currentStep, setCurrentStep] = useState(0);
-  const [input, setInput] = useState<SessionInput>({
-    sessionName: '',
-    hoursAvailable: 15,
-    mode: 'goal',
-    machineSlots: {},
-  });
-  const [result, setResult] = useState<SessionResult | null>(null);
+// ── localStorage helpers ──────────────────────────────────────────────────────
+
+function loadLS<T>(key: string, fallback: T): T {
+  try {
+    const s = localStorage.getItem(key);
+    return s ? (JSON.parse(s) as T) : fallback;
+  } catch { return fallback; }
+}
+function saveLS(key: string, val: unknown) {
+  try { localStorage.setItem(key, JSON.stringify(val)); } catch { /* ignore */ }
+}
+function clearLS(...keys: string[]) {
+  keys.forEach(k => { try { localStorage.removeItem(k); } catch { /* ignore */ } });
+}
+
+// ── component ─────────────────────────────────────────────────────────────────
+
+export function SessionPlanner({ recipes, machines, itemNames }: Props) {
+  const [step, setStep] = useState(() => loadLS('sp-step', 0));
+  const [input, setInput] = useState<LocalInput>(() => loadLS('sp-input', DEFAULT_INPUT));
+  const [result, setResult] = useState<SessionResult | null>(() => loadLS('sp-result', null));
+
+  useEffect(() => { saveLS('sp-step', step); }, [step]);
+  useEffect(() => { saveLS('sp-input', input); }, [input]);
+  useEffect(() => { result ? saveLS('sp-result', result) : clearLS('sp-result'); }, [result]);
+
+  const machineMap = useMemo(() => new Map(machines.map(m => [m.machine_id, m])), [machines]);
 
   const occupations = useMemo(() => {
-    const occ = new Set<string>();
-    machines.forEach(m => {
-      if (m.occupation) occ.add(m.occupation);
-    });
-    return Array.from(occ);
+    const s = new Set(machines.map(m => m.occupation).filter(Boolean) as string[]);
+    return Array.from(s).sort();
   }, [machines]);
 
-  const [occFilter, setOccFilter] = useState<string>('ทั้งหมด');
+  const [occFilter, setOccFilter] = useState('ทั้งหมด');
 
-  const filteredMachines = useMemo(() => {
-    if (occFilter === 'ทั้งหมด') return machines;
-    return machines.filter(m => m.occupation === occFilter);
-  }, [machines, occFilter]);
+  const filteredMachines = useMemo(() =>
+    occFilter === 'ทั้งหมด' ? machines : machines.filter(m => m.occupation === occFilter),
+    [machines, occFilter]);
 
-  const handleCalculate = () => {
-    const res = calculateSession(input, recipes, stocks);
-    setResult(res);
-    setCurrentStep(2);
+  // ── assignment helpers ────────────────────────────────────────────────────
+
+  const getAssignment = (machineId: string): MachineAssignment =>
+    input.assignments.find(a => a.machineId === machineId) ?? { machineId, recipeId: '', count: 0 };
+
+  const setAssignment = (machineId: string, field: 'recipeId' | 'count', val: string | number) => {
+    setInput(prev => {
+      const exists = prev.assignments.find(a => a.machineId === machineId);
+      if (exists) {
+        return { ...prev, assignments: prev.assignments.map(a => a.machineId === machineId ? { ...a, [field]: val } : a) };
+      }
+      return { ...prev, assignments: [...prev.assignments, { machineId, recipeId: '', count: 0, [field]: val }] };
+    });
   };
 
-  const steps = [
-    { title: 'ตั้งค่า Session' },
-    { title: input.mode === 'goal' ? 'กำหนดเป้าหมาย' : 'เลือกเครื่อง' },
-    { title: 'ผลลัพธ์' },
-  ];
+  // ── actions ───────────────────────────────────────────────────────────────
+
+  const activeAssignments = input.assignments.filter(a => a.recipeId && a.count > 0);
+
+  const handleCalc = () => {
+    const res = calcSession(input.hours, activeAssignments, recipes);
+    setResult(res);
+    setStep(2);
+  };
+
+  const handleReset = () => {
+    setStep(0); setResult(null); setInput(DEFAULT_INPUT);
+    clearLS('sp-step', 'sp-result', 'sp-input');
+  };
+
+  const STEPS = ['ตั้งค่า Session', 'กำหนดเครื่องและ Recipe', 'ผลลัพธ์'];
 
   return (
-    <div className="sp-container">
+    <div className="sp-wrap">
+
+      {/* header */}
       <div className="sp-header">
         <h1>วางแผน Session</h1>
-        <p>วันนี้มีเครื่อง X เครื่อง ทำงานได้ Y ชั่วโมง จะผลิตอะไรได้บ้าง?</p>
+        <p>กำหนดเครื่องจักร เวลา และ recipe — ระบบจะคำนวณผลผลิตและวัตถุดิบที่ต้องเตรียม</p>
       </div>
 
-      <Steps current={currentStep} items={steps} className="sp-steps" />
-
-      {currentStep === 0 && (
-        <Card className="sp-card">
-          <div className="sp-field">
-            <label>ชื่อ Session (ไม่จำเป็น)</label>
-            <Input
-              placeholder="เช่น: Session วันจันทร์"
-              value={input.sessionName}
-              onChange={e => setInput({ ...input, sessionName: e.target.value })}
-            />
-          </div>
-
-          <div className="sp-field">
-            <label>จำนวนชั่วโมงที่มี</label>
-            <div className="sp-preset-row">
-              {[1, 5, 10, 15, 24].map(h => (
-                <Button
-                  key={h}
-                  type={input.hoursAvailable === h ? 'primary' : 'default'}
-                  onClick={() => setInput({ ...input, hoursAvailable: h })}
-                >
-                  {h} ชม.
-                </Button>
-              ))}
-              <InputNumber
-                min={1}
-                value={input.hoursAvailable}
-                onChange={v => setInput({ ...input, hoursAvailable: v || 1 })}
-                addonAfter="ชม."
-              />
-            </div>
-          </div>
-
-          <div className="sp-field">
-            <label>โหมดการวางแผน</label>
-            <div className="sp-mode-toggle">
-              <Button
-                type={input.mode === 'goal' ? 'primary' : 'default'}
-                onClick={() => setInput({ ...input, mode: 'goal' })}
-              >
-                กำหนดเป้าหมาย
-              </Button>
-              <Button
-                type={input.mode === 'exploration' ? 'primary' : 'default'}
-                onClick={() => setInput({ ...input, mode: 'exploration' })}
-              >
-                สำรวจว่าได้อะไร
-              </Button>
-            </div>
-          </div>
-
-          <Button type="primary" block onClick={() => setCurrentStep(1)}>
-            ถัดไป
-          </Button>
-        </Card>
-      )}
-
-      {currentStep === 1 && input.mode === 'goal' && (
-        <Card className="sp-card">
-          <div className="sp-field">
-            <label>เลือกสูตรที่ต้องการผลิต</label>
-            <Select
-              showSearch
-              placeholder="ค้นหาสูตร"
-              style={{ width: '100%' }}
-              value={input.targetRecipeId}
-              onChange={v => setInput({ ...input, targetRecipeId: v })}
-              filterOption={(inputValue, option) =>
-                (option?.label ?? '').toLowerCase().includes(inputValue.toLowerCase())
-              }
-              options={recipes.map(r => ({ label: r.name, value: r.id }))}
-            />
-          </div>
-
-          <div className="sp-field">
-            <label>จำนวนที่ต้องการ</label>
-            <div className="sp-preset-row">
-              {[10, 50, 100, 500].map(q => (
-                <Button
-                  key={q}
-                  type={input.targetQuantity === q ? 'primary' : 'default'}
-                  onClick={() => setInput({ ...input, targetQuantity: q })}
-                >
-                  {q}
-                </Button>
-              ))}
-              <InputNumber
-                min={1}
-                value={input.targetQuantity}
-                onChange={v => setInput({ ...input, targetQuantity: v || 1 })}
-                addonAfter="ชิ้น"
-              />
-            </div>
-          </div>
-
-          <div className="sp-field">
-            <Checkbox
-              checked={input.useExistingStock}
-              onChange={e => setInput({ ...input, useExistingStock: e.target.checked })}
+      {/* tab bar */}
+      <div className="sp-step-bar">
+        {STEPS.map((label, i) => {
+          const state = i < step ? 'done' : i === step ? 'active' : 'todo';
+          return (
+            <button
+              key={i}
+              className={`sp-step-tab sp-step-tab--${state}`}
+              onClick={() => i < step && setStep(i)}
             >
-              ใช้สต็อกที่มีอยู่
-            </Checkbox>
-          </div>
+              {label}
+            </button>
+          );
+        })}
+      </div>
 
-          <div className="sp-field">
-            <label>เครื่องที่มีใช้งานได้</label>
-            <div className="sp-filter-chips">
-              <Tag
-                color={occFilter === 'ทั้งหมด' ? 'blue' : 'default'}
-                onClick={() => setOccFilter('ทั้งหมด')}
-                style={{ cursor: 'pointer' }}
-              >
-                ทั้งหมด
-              </Tag>
-              {occupations.map(occ => (
-                <Tag
-                  key={occ}
-                  color={occFilter === occ ? 'blue' : 'default'}
-                  onClick={() => setOccFilter(occ)}
-                  style={{ cursor: 'pointer' }}
-                >
-                  {occ}
-                </Tag>
-              ))}
+      {/* ── Step 0 ── */}
+      {step === 0 && (
+        <div className="sp-body">
+          <div className="sp-config-grid">
+            <div className="sp-field">
+              <label>ชื่อ Session <span className="sp-opt">(ไม่จำเป็น)</span></label>
+              <Input
+                placeholder="เช่น วันจันทร์เช้า"
+                value={input.sessionName}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                  setInput({ ...input, sessionName: e.target.value })}
+              />
             </div>
-
-            <div className="sp-machine-list">
-              {filteredMachines.map(m => (
-                <div key={m.machine_id} className="sp-machine-row">
-                  <span>{m.machine_name}</span>
-                  <InputNumber
-                    min={0}
-                    value={input.machineSlots[m.machine_id] || 0}
-                    onChange={v => setInput({
-                      ...input,
-                      machineSlots: { ...input.machineSlots, [m.machine_id]: v || 0 },
-                    })}
-                    addonAfter="เครื่อง"
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="sp-actions">
-            <Button onClick={() => setCurrentStep(0)}>ย้อนกลับ</Button>
-            <Button type="primary" onClick={handleCalculate}>
-              คำนวณ
-            </Button>
-          </div>
-        </Card>
-      )}
-
-      {currentStep === 1 && input.mode === 'exploration' && (
-        <Card className="sp-card">
-          <div className="sp-field">
-            <label>เครื่องที่มีใช้งานได้</label>
-            <div className="sp-filter-chips">
-              <Tag
-                color={occFilter === 'ทั้งหมด' ? 'blue' : 'default'}
-                onClick={() => setOccFilter('ทั้งหมด')}
-                style={{ cursor: 'pointer' }}
-              >
-                ทั้งหมด
-              </Tag>
-              {occupations.map(occ => (
-                <Tag
-                  key={occ}
-                  color={occFilter === occ ? 'blue' : 'default'}
-                  onClick={() => setOccFilter(occ)}
-                  style={{ cursor: 'pointer' }}
-                >
-                  {occ}
-                </Tag>
-              ))}
-            </div>
-
-            <div className="sp-machine-list">
-              {filteredMachines.map(m => (
-                <div key={m.machine_id} className="sp-machine-row">
-                  <span>{m.machine_name}</span>
-                  <InputNumber
-                    min={0}
-                    value={input.machineSlots[m.machine_id] || 0}
-                    onChange={v => setInput({
-                      ...input,
-                      machineSlots: { ...input.machineSlots, [m.machine_id]: v || 0 },
-                    })}
-                    addonAfter="เครื่อง"
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="sp-actions">
-            <Button onClick={() => setCurrentStep(0)}>ย้อนกลับ</Button>
-            <Button type="primary" onClick={handleCalculate}>
-              คำนวณ
-            </Button>
-          </div>
-        </Card>
-      )}
-
-      {currentStep === 2 && result && (
-        <div className="sp-results">
-          {result.bottlenecks.length > 0 && (
-            <Card title="⚠️ ปัญหาที่พบ" className="sp-card">
-              {result.bottlenecks.map((b, idx) => (
-                <Alert
-                  key={idx}
-                  type="warning"
-                  message={`ขาดแคลน: ${b.itemName}`}
-                  description={`ต้องการ ${b.requiredQty} ชิ้น มีอยู่ ${b.haveQty} ชิ้น ขาดอีก ${b.shortfall} ชิ้น`}
-                  style={{ marginBottom: 8 }}
-                />
-              ))}
-            </Card>
-          )}
-
-          {result.rounds.length > 0 && (
-            <Card title="⏱️ Timeline การผลิต" className="sp-card">
-              {result.rounds.map(round => (
-                <div key={round.roundNumber} className="sp-round">
-                  <h3>รอบที่ {round.roundNumber}</h3>
-                  <p>ชม. {round.timeStart.toFixed(1)} – {round.timeEnd.toFixed(1)}</p>
-                  {round.recipes.map((r, idx) => (
-                    <div key={idx} className="sp-round-recipe">
-                      <strong>{r.recipeName}</strong>: ผลิต {r.unitsProduced} ชิ้น ({r.slotsUsed} เครื่อง)
-                    </div>
-                  ))}
-                </div>
-              ))}
-            </Card>
-          )}
-
-          <Card title="📦 ผลผลิตรวม" className="sp-card">
-            {Object.entries(result.totalOutput).map(([itemId, qty]) => (
-              <div key={itemId} className="sp-output-row">
-                <span>{recipes.find(r => r.id === itemId)?.name || itemId}</span>
-                <strong>{qty} ชิ้น</strong>
+            <div className="sp-field">
+              <label>เวลาที่มีทั้งหมด</label>
+              <div className="sp-preset-row">
+                {[1, 5, 10, 15, 24].map(h => (
+                  <button key={h}
+                    className={`sp-preset${input.hours === h ? ' is-active' : ''}`}
+                    onClick={() => setInput({ ...input, hours: h })}>{h} ชม.</button>
+                ))}
+                <InputNumber min={1} max={72} value={input.hours}
+                  onChange={v => setInput({ ...input, hours: v ?? 15 })}
+                  addonAfter="ชม." style={{ width: 110 }} />
               </div>
-            ))}
-            {result.goalMet !== undefined && (
-              <>
-                <Alert
-                  type={result.goalMet ? 'success' : 'warning'}
-                  message={result.goalMet ? 'บรรลุเป้าหมาย!' : `ยังขาดอีก ${result.shortfallQty} ชิ้น`}
-                  style={{ marginTop: 12 }}
-                />
-                {!result.goalMet && result.suggestExtraHours !== undefined && (
-                  <Alert
-                    type="info"
-                    message={`ต้องเพิ่มอีก ${result.suggestExtraHours} ชั่วโมงเพื่อผลิตให้ครบเป้า (ด้วยจำนวนเครื่องเดิม)`}
-                    style={{ marginTop: 8 }}
-                  />
-                )}
-                {!result.goalMet && result.suggestExtraMachines !== undefined && result.suggestExtraMachines > 0 && (
-                  <Alert
-                    type="info"
-                    message={`ต้องเพิ่มอีก ${result.suggestExtraMachines} เครื่องเพื่อผลิตให้ครบเป้า (ด้วยเวลาเดิม)`}
-                    style={{ marginTop: 8 }}
-                  />
-                )}
-              </>
-            )}
-          </Card>
+            </div>
+          </div>
+          <div className="sp-actions">
+            <button className="sp-btn-primary" onClick={() => setStep(1)}>
+              เลือก Recipe
+            </button>
+          </div>
+        </div>
+      )}
 
-          <Button block onClick={() => { setCurrentStep(0); setResult(null); }}>
-            วางแผนใหม่
-          </Button>
+      {/* ── Step 1 ── */}
+      {step === 1 && (
+        <div className="sp-body">
+          <div className="sp-session-badge">
+            {input.sessionName && <strong>{input.sessionName}</strong>}
+            <span>{fmtTime(input.hours)}</span>
+          </div>
+
+          <div className="sp-occ-filter">
+            {['ทั้งหมด', ...occupations].map(occ => (
+              <button key={occ}
+                className={`sp-occ-chip${occFilter === occ ? ' is-active' : ''}`}
+                onClick={() => setOccFilter(occ)}>{occ}</button>
+            ))}
+          </div>
+
+          <div className="sp-machine-list">
+            {filteredMachines.map(m => {
+              const asgn = getAssignment(m.machine_id);
+              const machineRecipes = recipes.filter(r => r.machine_id === m.machine_id);
+              const selectedRecipe = recipes.find(r => r.id === asgn.recipeId);
+              const timePerUnit = selectedRecipe ? parseTimeToMinutes(selectedRecipe.time_per_unit) : 0;
+              const unitsPerMachine = timePerUnit > 0 ? Math.floor((input.hours * 60) / timePerUnit) : 0;
+              const totalOutput = unitsPerMachine * (asgn.count || 0);
+              const isActive = !!(asgn.recipeId && asgn.count > 0);
+
+              return (
+                <div key={m.machine_id} className={`sp-machine-row${isActive ? ' is-active' : ''}`}>
+                  <div className="sp-machine-info">
+                    <ItemThumbnail id={m.machine_id} size={32} />
+                    <div>
+                      <div className="sp-machine-name">{m.machine_name}</div>
+                      {m.occupation && <div className="sp-machine-occ">{m.occupation}</div>}
+                    </div>
+                  </div>
+                  <div className="sp-machine-recipe">
+                    <Select
+                      showSearch
+                      placeholder="เลือก recipe…"
+                      style={{ width: '100%' }}
+                      value={asgn.recipeId || undefined}
+                      onChange={(v: string) => setAssignment(m.machine_id, 'recipeId', v)}
+                      allowClear
+                      onClear={() => setAssignment(m.machine_id, 'recipeId', '')}
+                      filterOption={(q, opt) =>
+                        (opt?.label as string ?? '').toLowerCase().includes(q.toLowerCase())}
+                      optionRender={opt => (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <ItemThumbnail id={String(opt.value)} size={22} />
+                          <span>{opt.label}</span>
+                        </div>
+                      )}
+                      options={machineRecipes.map(r => ({ label: r.name, value: r.id }))}
+                    />
+                  </div>
+                  <div className="sp-machine-count">
+                    <InputNumber min={0} max={99}
+                      value={asgn.count}
+                      onChange={v => setAssignment(m.machine_id, 'count', v ?? 0)}
+                      addonAfter="เครื่อง" style={{ width: 110 }} />
+                  </div>
+                  {selectedRecipe && asgn.count > 0 && (
+                    <div className="sp-machine-preview">
+                      <ItemThumbnail id={selectedRecipe.id} size={20} />
+                      <span className="sp-preview-qty">{fmtPile(totalOutput)}</span>
+                      <span className="sp-preview-label">ใน {fmtTime(input.hours)}</span>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="sp-actions">
+            <button className="sp-btn-secondary" onClick={() => setStep(0)}>ย้อนกลับ</button>
+            <button className="sp-btn-primary"
+              disabled={activeAssignments.length === 0}
+              onClick={handleCalc}>
+              คำนวณ
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── Step 2: Results ── */}
+      {step === 2 && result && (
+        <div className="sp-body">
+          <div className="sp-session-badge">
+            {input.sessionName && <strong>{input.sessionName}</strong>}
+            <span>{fmtTime(input.hours)}</span>
+            <span>{activeAssignments.reduce((s, a) => s + a.count, 0)} เครื่อง</span>
+          </div>
+
+          {/* ingredients + output side by side */}
+          <div className="sp-result-grid">
+            {(() => {
+              const allIngredients: Record<string, number> = {};
+              result.rounds.forEach(round => {
+                round.recipes.forEach(r => {
+                  Object.entries(r.materialsConsumed).forEach(([ingId, qty]) => {
+                    allIngredients[ingId] = (allIngredients[ingId] ?? 0) + qty;
+                  });
+                });
+              });
+              const entries = Object.entries(allIngredients).sort((a, b) => b[1] - a[1]);
+              if (entries.length === 0) return null;
+              const copyIngredients = () => {
+                const lines = entries.map(([ingId, qty]) => {
+                  const name = recipes.find(r => r.id === ingId)?.name ?? itemNames[ingId] ?? ingId;
+                  const piles = Math.floor(qty / 99);
+                  const rem = qty % 99;
+                  const pileStr = piles > 0 && rem > 0 ? `${piles} กอง ${rem} ชิ้น`
+                    : piles > 0 ? `${piles} กอง` : `${rem} ชิ้น`;
+                  return `${name}\t${pileStr}`;
+                });
+                navigator.clipboard.writeText(lines.join('\n'));
+              };
+              return (
+                <div className="sp-section">
+                  <div className="sp-section-head">
+                    <h3 className="sp-section-title">ต้องเตรียม</h3>
+                    <button className="sp-btn-ghost" onClick={copyIngredients}>คัดลอก</button>
+                  </div>
+                  <div className="sp-section-body">
+                    {entries.map(([ingId, qty]) => {
+                      const name = recipes.find(r => r.id === ingId)?.name ?? itemNames[ingId] ?? ingId;
+                      return (
+                        <div key={ingId} className="sp-output-row">
+                          <ItemThumbnail id={ingId} size={26} />
+                          <span className="sp-output-name">{name}</span>
+                          <span className="sp-output-qty">{fmtPile(qty)}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div className="sp-section">
+              <div className="sp-section-head">
+                <h3 className="sp-section-title">ผลผลิต</h3>
+              </div>
+              <div className="sp-section-body">
+                {Object.entries(result.totalOutput).map(([itemId, qty]) => {
+                  const name = recipes.find(r => r.id === itemId)?.name ?? itemNames[itemId] ?? itemId;
+                  return (
+                    <div key={itemId} className="sp-output-row">
+                      <ItemThumbnail id={itemId} size={26} />
+                      <span className="sp-output-name">{name}</span>
+                      <span className="sp-output-qty">{fmtPile(qty)}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* detail per machine */}
+          <div className="sp-section">
+            <div className="sp-section-head">
+              <h3 className="sp-section-title">รายละเอียดแต่ละเครื่อง</h3>
+            </div>
+            <div className="sp-section-body" style={{ padding: 0 }}>
+              {result.rounds.map((round, idx) => {
+                const r = round.recipes[0];
+                if (!r) return null;
+                const machine = machineMap.get(r.machineId);
+                const recipe = recipes.find(rx => rx.id === r.recipeId);
+                return (
+                  <div key={round.roundNumber} style={{
+                    padding: '14px 16px',
+                    borderBottom: idx < result.rounds.length - 1 ? '1px solid #f1f3f5' : 'none',
+                  }}>
+                    {/* machine + recipe + qty — single scannable line */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                        <ItemThumbnail id={r.machineId} size={28} />
+                        <div>
+                          <div style={{ fontSize: 13, fontWeight: 600, color: '#141518', whiteSpace: 'nowrap' }}>
+                            {machine?.machine_name ?? r.machineId}
+                          </div>
+                          <div style={{ fontSize: 11, color: '#9ca3af' }}>×{r.slotsUsed} เครื่อง</div>
+                        </div>
+                      </div>
+
+                      <div style={{ color: '#d1d5db', fontSize: 16, flexShrink: 0 }}>→</div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                        <ItemThumbnail id={r.recipeId} size={28} />
+                        <div>
+                          <div style={{ fontSize: 13, color: '#374151' }}>{r.recipeName}</div>
+                          <div style={{ fontSize: 15, fontWeight: 700, color: '#141518' }}>{fmtPile(r.unitsProduced)}</div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* ingredients — indented list below */}
+                    {recipe && Object.entries(recipe.ingredients).length > 0 && (
+                      <div style={{
+                        marginTop: 10,
+                        marginLeft: 8,
+                        paddingLeft: 12,
+                        borderLeft: '2px solid #e4e6ea',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 5,
+                      }}>
+                        <div style={{ fontSize: 11, color: '#9ca3af', marginBottom: 2 }}>ต้องเตรียม</div>
+                        {Object.entries(recipe.ingredients).map(([ingId, perUnit]) => {
+                          const totalNeed = r.unitsProduced * perUnit;
+                          const name = recipes.find(rx => rx.id === ingId)?.name ?? itemNames[ingId] ?? ingId;
+                          return (
+                            <div key={ingId} style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13 }}>
+                              <ItemThumbnail id={ingId} size={22} />
+                              <span style={{ flex: 1, color: '#374151' }}>{name}</span>
+                              <span style={{ fontWeight: 600, color: '#141518', fontVariantNumeric: 'tabular-nums' }}>{fmtPile(totalNeed)}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="sp-actions">
+            <button className="sp-btn-secondary" onClick={() => setStep(1)}>แก้ไข</button>
+            <button className="sp-btn-reset" onClick={handleReset}>เริ่มใหม่</button>
+          </div>
         </div>
       )}
     </div>
